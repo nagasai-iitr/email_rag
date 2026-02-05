@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Email RAG System</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        .header {
+            background: white;
+            border-radius: 10px;
+            padding: 30px;
+            margin-bottom: 20px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+
+        .header h1 {
+            color: #667eea;
+            margin-bottom: 10px;
+        }
+
+        .header p {
+            color: #666;
+        }
+
+        .card {
+            background: white;
+            border-radius: 10px;
+            padding: 30px;
+            margin-bottom: 20px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-bottom: 20px;
+        }
+
+        .stat-box {
+            background: #f8f9fa;
+            padding: 20px;
+            border-radius: 8px;
+            border-left: 4px solid #667eea;
+        }
+
+        .stat-box h3 {
+            color: #667eea;
+            font-size: 24px;
+            margin-bottom: 5px;
+        }
+
+        .stat-box p {
+            color: #666;
+            font-size: 14px;
+        }
+
+        .input-group {
+            margin-bottom: 20px;
+        }
+
+        .input-group label {
+            display: block;
+            margin-bottom: 8px;
+            color: #333;
+            font-weight: 500;
+        }
+
+        .input-group input, .input-group textarea {
+            width: 100%;
+            padding: 12px;
+            border: 2px solid #e0e0e0;
+            border-radius: 6px;
+            font-size: 14px;
+            transition: border-color 0.3s;
+        }
+
+        .input-group input:focus, .input-group textarea:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+
+        .input-group textarea {
+            resize: vertical;
+            min-height: 100px;
+        }
+
+        .button {
+            background: #667eea;
+            color: white;
+            padding: 12px 24px;
+            border: none;
+            border-radius: 6px;
+            font-size: 16px;
+            cursor: pointer;
+            transition: background 0.3s;
+        }
+
+        .button:hover {
+            background: #5568d3;
+        }
+
+        .button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+
+        .button-secondary {
+            background: #6c757d;
+        }
+
+        .button-secondary:hover {
+            background: #5a6268;
+        }
+
+        .loading {
+            display: none;
+            text-align: center;
+            padding: 20px;
+            color: #667eea;
+        }
+
+        .loading.active {
+            display: block;
+        }
+
+        .spinner {
+            border: 3px solid #f3f3f3;
+            border-top: 3px solid #667eea;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 10px;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        .result {
+            display: none;
+            margin-top: 20px;
+        }
+
+        .result.active {
+            display: block;
+        }
+
+        .answer-box {
+            background: #f8f9fa;
+            padding: 20px;
+            border-radius: 8px;
+            border-left: 4px solid #28a745;
+            margin-bottom: 20px;
+        }
+
+        .answer-box h3 {
+            color: #28a745;
+            margin-bottom: 10px;
+        }
+
+        .answer-box p {
+            line-height: 1.6;
+            color: #333;
+        }
+
+        .metadata {
+            display: flex;
+            gap: 15px;
+            margin-top: 10px;
+            font-size: 13px;
+            color: #666;
+        }
+
+        .metadata span {
+            background: #e9ecef;
+            padding: 4px 8px;
+            border-radius: 4px;
+        }
+
+        .email-card {
+            background: #f8f9fa;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 15px;
+            border-left: 4px solid #667eea;
+        }
+
+        .email-card h4 {
+            color: #667eea;
+            margin-bottom: 8px;
+        }
+
+        .email-meta {
+            font-size: 13px;
+            color: #666;
+            margin-bottom: 10px;
+        }
+
+        .email-body {
+            color: #333;
+            line-height: 1.5;
+            margin-top: 10px;
+            padding-top: 10px;
+            border-top: 1px solid #dee2e6;
+        }
+
+        .score {
+            background: #667eea;
+            color: white;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+            float: right;
+        }
+
+        .success {
+            background: #d4edda;
+            color: #155724;
+            padding: 15px;
+            border-radius: 6px;
+            border-left: 4px solid #28a745;
+            margin-top: 15px;
+        }
+
+        .error {
+            background: #f8d7da;
+            color: #721c24;
+            padding: 15px;
+            border-radius: 6px;
+            border-left: 4px solid #dc3545;
+            margin-top: 15px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <div class="header">
+            <h1>📧 Email RAG System</h1>
+            <p>Semantic search and question answering over email dataset</p>
+        </div>
+
+        <!-- Stats -->
+        <div class="card">
+            <h2 style="margin-bottom: 20px;">System Status</h2>
+            <div class="stats" id="stats">
+                <div class="stat-box">
+                    <h3 id="emailCount">-</h3>
+                    <p>Emails Indexed</p>
+                </div>
+                <div class="stat-box">
+                    <h3 id="queryCount">-</h3>
+                    <p>Total Queries</p>
+                </div>
+                <div class="stat-box">
+                    <h3 id="status">-</h3>
+                    <p>System Status</p>
+                </div>
+            </div>
+            <button class="button button-secondary" onclick="loadStats()">Refresh Stats</button>
+        </div>
+
+        <!-- Ingestion -->
+        <div class="card">
+            <h2 style="margin-bottom: 20px;">📥 Ingest Emails</h2>
+            <p style="margin-bottom: 15px; color: #666;">Load and index all emails from the dataset</p>
+            <button class="button" onclick="ingestEmails()" id="ingestBtn">Ingest All Emails</button>
+            <div id="ingestResult"></div>
+        </div>
+
+        <!-- Query -->
+        <div class="card">
+            <h2 style="margin-bottom: 20px;">🔍 Ask Questions</h2>
+            
+            <div class="input-group">
+                <label for="apiKey">OpenAI API Key (Optional - leave empty to use local Ollama)</label>
+                <input type="password" id="apiKey" placeholder="sk-...">
+            </div>
+
+            <div class="input-group">
+                <label for="query">Your Question</label>
+                <textarea id="query" placeholder="e.g., What are all the budget related emails?"></textarea>
+            </div>
+
+            <button class="button" onclick="submitQuery()" id="queryBtn">Submit Query</button>
+
+            <div class="loading" id="loading">
+                <div class="spinner"></div>
+                <p>Processing your query...</p>
+            </div>
+
+            <div class="result" id="result">
+                <div class="answer-box">
+                    <h3>💡 Answer</h3>
+                    <p id="answer"></p>
+                    <div class="metadata">
+                        <span id="provider"></span>
+                        <span id="topK"></span>
+                        <span id="responseTime"></span>
+                    </div>
+                    <p style="margin-top: 10px; font-style: italic; font-size: 13px;" id="complexity"></p>
+                </div>
+
+                <h3 style="margin-bottom: 15px;">📄 Retrieved Emails</h3>
+                <div id="retrievedEmails"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = '/api';
+
+        // Load stats on page load
+        window.onload = () => {
+            loadStats();
+        };
+
+        async function loadStats() {
+            try {
+                const response = await fetch(`${API_BASE}/stats`);
+                const data = await response.json();
+                
+                document.getElementById('emailCount').textContent = data.database.total_emails || 0;
+                document.getElementById('queryCount').textContent = data.database.total_queries || 0;
+                document.getElementById('status').textContent = '✅ Ready';
+            } catch (error) {
+                document.getElementById('status').textContent = '❌ Error';
+                console.error('Error loading stats:', error);
+            }
+        }
+
+        async function ingestEmails() {
+            const btn = document.getElementById('ingestBtn');
+            const resultDiv = document.getElementById('ingestResult');
+            
+            btn.disabled = true;
+            btn.textContent = 'Ingesting...';
+            resultDiv.innerHTML = '';
+
+            try {
+                const response = await fetch(`${API_BASE}/ingest`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ force_reingest: false })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    resultDiv.innerHTML = `<div class="success">✅ ${data.message}</div>`;
+                    loadStats();
+                } else {
+                    resultDiv.innerHTML = `<div class="error">❌ ${data.detail || 'Ingestion failed'}</div>`;
+                }
+            } catch (error) {
+                resultDiv.innerHTML = `<div class="error">❌ Error: ${error.message}</div>`;
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Ingest All Emails';
+            }
+        }
+
+        async function submitQuery() {
+            const query = document.getElementById('query').value.trim();
+            const apiKey = document.getElementById('apiKey').value.trim() || null;
+            
+            if (!query) {
+                alert('Please enter a question');
+                return;
+            }
+
+            const btn = document.getElementById('queryBtn');
+            const loading = document.getElementById('loading');
+            const result = document.getElementById('result');
+
+            btn.disabled = true;
+            loading.classList.add('active');
+            result.classList.remove('active');
+
+            try {
+                const response = await fetch(`${API_BASE}/query`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        query: query,
+                        openai_api_key: apiKey,
+                        top_k: null,
+                        use_reranking: true
+                    })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    displayResults(data);
+                    loadStats();
+                } else {
+                    alert(`Error: ${data.detail || 'Query failed'}`);
+                }
+            } catch (error) {
+                alert(`Error: ${error.message}`);
+            } finally {
+                btn.disabled = false;
+                loading.classList.remove('active');
+            }
+        }
+
+        function displayResults(data) {
+            // Display answer
+            document.getElementById('answer').textContent = data.answer;
+            document.getElementById('provider').textContent = `Provider: ${data.provider.toUpperCase()}`;
+            document.getElementById('topK').textContent = `Top-K: ${data.top_k_used}`;
+            document.getElementById('responseTime').textContent = `Time: ${data.response_time_ms.toFixed(0)}ms`;
+            document.getElementById('complexity').textContent = data.complexity_explanation;
+
+            // Display retrieved emails
+            const emailsDiv = document.getElementById('retrievedEmails');
+            emailsDiv.innerHTML = '';
+
+            data.retrieved_emails.forEach((email, index) => {
+                const score = email.rerank_score || email.score;
+                const emailCard = `
+                    <div class="email-card">
+                        <h4>
+                            ${index + 1}. ${email.subject}
+                            <span class="score">Score: ${score.toFixed(3)}</span>
+                        </h4>
+                        <div class="email-meta">
+                            From: <strong>${email.sender_name}</strong> (${email.sender_email})<br>
+                            To: <strong>${email.receiver_name}</strong> (${email.receiver_email})<br>
+                            Topics: ${email.topics.join(', ')}
+                        </div>
+                        <div class="email-body">
+                            ${email.body.substring(0, 300)}${email.body.length > 300 ? '...' : ''}
+                        </div>
+                    </div>
+                `;
+                emailsDiv.innerHTML += emailCard;
+            });
+
+            document.getElementById('result').classList.add('active');
+        }
+    </script>
+</body>
+</html>
