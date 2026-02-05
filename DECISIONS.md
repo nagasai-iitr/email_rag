@@ -5,6 +5,52 @@ This document captures all architectural decisions, trade-offs, and rationale be
 
 ---
 
+## System Configuration
+
+### Models and Dimensions
+
+| Component | Model | Dimensions/Size | Source | Purpose |
+|-----------|-------|----------------|--------|---------|
+| **Embedding Model** | `all-MiniLM-L6-v2` | 384-dim vectors | sentence-transformers | Convert text to semantic vectors |
+| **Vector Database** | Qdrant v1.7.0 | 384-dim vectors (cosine) | Docker Hub | Store and search embeddings |
+| **Reranking Model** | `cross-encoder/ms-marco-MiniLM-L-6-v2` | N/A (scoring model) | sentence-transformers | Rerank retrieved results |
+| **LLM (Primary)** | Ollama Llama3 | 4.7GB model | Ollama library | Generate answers (local, free) |
+| **LLM (Fallback)** | OpenAI GPT-3.5-turbo | N/A (API) | OpenAI API | Generate answers (API key required) |
+| **Metadata DB** | PostgreSQL 15-alpine | N/A | Docker Hub | Store email metadata + query logs |
+| **Backend** | FastAPI (Python 3.11) | N/A | Docker Hub | API server with async endpoints |
+| **Frontend** | Nginx 1.29.5 | N/A | Docker Hub | Serve UI + reverse proxy |
+
+### Key Configuration Parameters
+
+| Parameter | Value | Rationale |
+|-----------|-------|-----------|
+| **Embedding Dimension** | 384 | Optimal for MiniLM-L6-v2, balances size vs quality |
+| **Vector Similarity** | Cosine | Standard for normalized embeddings |
+| **Top-K Range** | 5-15 (adaptive) | Query complexity determines retrieval count |
+| **Reranking Top-K** | Retrieve 2×k, rerank to k | Get more candidates, refine to best |
+| **Batch Size (Embedding)** | 32 | Balance speed vs memory (CPU-optimized) |
+| **LLM Timeout** | 600s (10 min) | Accommodate slow Ollama responses |
+| **Nginx Timeout** | 600s | Match LLM timeout for long queries |
+| **PostgreSQL Port** | 5433 (external) | Avoid conflict with local postgres on 5432 |
+| **Qdrant Port** | 6333 | Default Qdrant REST API port |
+| **Ollama Port** | 11434 | Default Ollama API port |
+| **Backend Port** | 8000 | FastAPI server port |
+| **Frontend Port** | 3000 | Nginx UI port |
+
+### Infrastructure
+
+| Service | Container | Memory | CPU | Persistence |
+|---------|-----------|--------|-----|-------------|
+| **Postgres** | postgres:15-alpine | ~50MB | Minimal | Volume: `postgres_data` |
+| **Qdrant** | qdrant/qdrant:v1.7.0 | ~100MB | Minimal | Volume: `qdrant_data` |
+| **Ollama** | ollama/ollama:latest | ~5GB (with llama3) | High (CPU inference) | Volume: `ollama_data` |
+| **Backend** | Python 3.11-slim | ~200MB | Medium | None (stateless) |
+| **Nginx** | nginx:1.29.5-alpine | ~20MB | Minimal | None (stateless) |
+
+**Total System Footprint:** ~6GB RAM, 10GB disk (with Ollama model)
+
+---
+
 ## 1. Chunking Strategy
 
 ### Decision: **No Splitting - One Email = One Chunk**
@@ -309,7 +355,6 @@ Answer: [LLM completes]
 - One-command deployment (`docker-compose up`)
 - Service isolation and scalability
 - Easy to replace components (e.g., swap Qdrant for pgvector)
-- Production-ready architecture
 
 **Trade-offs:**
 | Approach | Simplicity | Scalability | Production-Ready |
@@ -595,7 +640,6 @@ response = client.embeddings.create(
     input=texts
 )
 # 1536 dimensions, API call, ~1000 texts/sec
-# Best for: production with budget, zero infrastructure
 ```
 
 **Migration Strategy:**
@@ -690,6 +734,338 @@ Beyond hybrid search and model upgrades, production systems should add:
 
 ---
 
+## 7. Metadata Extraction and Usage Strategy
+
+### Decision: **Comprehensive Metadata Enrichment + Multi-Purpose Utilization**
+
+**Critical Innovation:** Metadata is extracted once, then used in THREE distinct ways:
+1. **Embedded in text** → Semantic search naturally matches metadata queries
+2. **Stored in Qdrant payload** → Available for filtering and display
+3. **Stored in Postgres** → Queryable for analytics and logging
+
+---
+
+### 7.1 Metadata Extraction (Automated)
+
+**All metadata extracted from raw email text by `EmailEnricher`:**
+
+| Metadata Field | Type | Extraction Method | Purpose |
+|---------------|------|-------------------|---------|
+| `email_id` | String | Hash of file path | Unique identifier, primary key |
+| `sender_name` | String | Regex from "From:" | **Embedded** for queries like "emails from John" |
+| `sender_email` | String | Regex from "From:" | **Embedded** for queries like "emails from john@corp.org" |
+| `receiver_name` | String | Regex from "To:" | **Embedded** for queries like "emails to Sarah" |
+| `receiver_email` | String | Regex from "To:" | **Embedded** for queries like "emails to sarah@corp.org" |
+| `subject` | String | Extracted from email | **Embedded 2x** (weighted) + used in context |
+| `body` | String | Extracted from email | **Embedded** in full |
+| `topics` | List[String] | Keyword matching (10 topics) | **Embedded** for topical queries, used in description |
+| `word_count` | Integer | Counted programmatically | Filtering, analytics |
+| `has_question` | Boolean | Regex `[?]` detection | Filtering for action items |
+| `urgency_level` | String | Keyword matching (high/medium/low) | Prioritization, urgency queries |
+| `description` | String | Auto-generated summary | UI display, quick preview |
+| `embedding_text` | String | **Special composite text** | Fed to embedding model |
+| `ingested_at` | DateTime | Timestamp | Audit trail |
+
+---
+
+### 7.2 Metadata Usage in Embeddings (Why This Works)
+
+**The Key Insight:** Instead of separate metadata filtering, we **embed metadata directly into the text** before generating embeddings.
+
+**Embedding Text Format (enricher.py:163-168):**
+```python
+metadata_context = (
+    f"Email from {email.sender_name} ({email.sender_email}) "
+    f"to {email.receiver_name} ({email.receiver_email}). "
+    f"Topics: {topic_str}. "
+)
+return f"{metadata_context}{email.subject}. {email.subject}. {email.body}"
+```
+
+**Example Generated Text:**
+```
+Email from Xander Gutierrez (xander.gutierrez@corp.org) to David Martinez (david.martinez@corp.org). 
+Topics: logistics, deadline. 
+Warehouse Inventory Update. Warehouse Inventory Update. 
+Following up on the recent audit, we need to finalize the warehouse inventory by Friday...
+```
+
+**Why This Strategy Works:**
+
+1. **Natural Query Matching:**
+   - Query: "what emails did xander.gutierrez@corp.org send"
+   - Embedding includes "xander.gutierrez@corp.org" → High semantic similarity ✅
+   - Query: "emails about logistics"
+   - Embedding includes "Topics: logistics" → Matches naturally ✅
+
+2. **No Separate Filtering Logic:**
+   - Traditional approach: Semantic search + post-filtering by metadata
+   - Our approach: Metadata baked into semantic similarity itself
+   - **Benefit:** Simpler architecture, fewer moving parts
+
+3. **Weighted Importance:**
+   - Subject repeated 2x → Higher weight in semantic space
+   - Metadata context comes first → Prominent position
+   - Body included in full → Complete semantic coverage
+
+**Trade-off:**
+| Pros | Cons |
+|------|------|
+| ✅ Natural query-metadata matching | ❌ Slight increase in embedding text length |
+| ✅ No complex filtering logic | ❌ Can't hard-filter (e.g., "only from domain X") |
+| ✅ Works with ANY query type | ❌ Metadata takes embedding capacity |
+| ✅ Simpler retrieval pipeline | - |
+
+**When to Use Separate Filtering Instead:**
+- Exact email address filtering (e.g., "only show sender=john@corp.org")
+- Date range queries (not included in embedding text)
+- Complex boolean logic (sender=X AND topic=Y AND date>Z)
+
+For this dataset with natural language queries, embedding metadata works better.
+
+---
+
+### 7.3 Metadata Usage in Retrieval
+
+**Retrieval Pipeline (retriever.py):**
+
+1. **Query → Embedding:**
+   - User query: "what did xander.gutierrez@corp.org say about logistics"
+   - Embed query using same model (all-MiniLM-L6-v2)
+   - 384-dimensional vector
+
+2. **Semantic Search in Qdrant:**
+   - Cosine similarity against all embedded emails
+   - Emails with "xander.gutierrez@corp.org" AND "logistics" in embedding text → High scores
+   - Retrieve top-k (adaptive: 5-15 based on query complexity)
+
+3. **Metadata Available in Payload:**
+   - Each Qdrant point includes FULL metadata in payload
+   - Used for display in UI (sender, subject, topics)
+   - Used in generation prompt context
+
+**Adaptive Top-K Detection (Uses Query Metadata):**
+```python
+def _detect_top_k(self, query: str) -> int:
+    query_lower = query.lower()
+    
+    # Complex: OR logic, multiple concepts → 12-15 results
+    if any(word in query_lower for word in ['or', 'either', 'various']):
+        return 15
+    
+    # Medium: Multiple entities → 8-10 results  
+    if len([w for w in query_lower.split() if w in ['and', 'also']]) >= 2:
+        return 10
+    
+    # Simple: Single concept → 5 results
+    return 5
+```
+
+---
+
+### 7.4 Metadata Usage in Generation
+
+**LLM Context Construction (generator.py:88-105):**
+
+Each retrieved email's metadata is formatted into structured context:
+
+```python
+context_parts = []
+for i, email in enumerate(emails, 1):
+    context_parts.append(f"""
+Email {i}:
+Subject: {email['subject']}
+From: {email['sender_name']} ({email['sender_email']})
+To: {email['receiver_name']} ({email['receiver_email']})
+Topics: {', '.join(email['topics'])}
+Urgency: {email['urgency_level']}
+Word Count: {email['word_count']}
+Content: {email['body']}
+""")
+```
+
+**Why This Matters:**
+- LLM sees ALL metadata explicitly
+- Can answer "who sent X?" → Uses sender_email from context
+- Can answer "how many emails about Y?" → Counts topics in context
+- Can answer "most urgent email?" → Uses urgency_level
+
+**Prompt Design:**
+```python
+prompt = f"""
+You are an expert email assistant. Answer the query using ONLY the provided emails.
+
+Query: {query}
+
+Retrieved Emails:
+{context}
+
+Instructions:
+1. If metadata is requested (sender, urgency, topics), extract from the structured fields
+2. If content is requested, use the Content field
+3. If counting or filtering, use the metadata fields
+4. Be specific with names and email addresses when relevant
+"""
+```
+
+---
+
+### 7.5 Metadata Storage in PostgreSQL
+
+**Purpose:** Separate storage for analytics and querying
+
+**Schema (postgres.py:17-31):**
+```python
+class EmailMetadata(Base):
+    __tablename__ = 'email_metadata'
+    
+    email_id = Column(String, primary_key=True)  # SHA-256 hash
+    subject = Column(String)
+    sender_name = Column(String)
+    sender_email = Column(String)  # Indexed for fast lookup
+    receiver_name = Column(String)
+    receiver_email = Column(String)  # Indexed for fast lookup
+    topics = Column(JSON)  # ['logistics', 'budget']
+    word_count = Column(Integer)
+    has_question = Column(Boolean)
+    urgency_level = Column(String)  # 'high', 'medium', 'low'
+    ingested_at = Column(DateTime, default=datetime.utcnow)
+```
+
+**Why Store Separately in Postgres:**
+1. **SQL Queries:** Can run `SELECT * FROM email_metadata WHERE sender_email = 'x@corp.org'`
+2. **Analytics:** Aggregate queries (e.g., "How many high-urgency emails per sender?")
+3. **Audit Trail:** `ingested_at` timestamp for tracking
+4. **UPSERT Logic:** `session.merge()` handles re-ingestion gracefully
+
+**Not Duplicated in Postgres:**
+- Embeddings (too large, belong in Qdrant)
+- Full email body (stored in Qdrant payload for retrieval context)
+
+---
+
+### 7.6 Re-Ingestion Strategy
+
+**Behavior on `/ingest?force_reingest=true`:**
+
+| Component | Action | Rationale |
+|-----------|--------|-----------|
+| **Qdrant** | `drop_collection()` → `create_collection()` | Complete wipe, fresh embeddings |
+| **Postgres** | `session.merge()` on `email_id` | UPSERT: updates existing, inserts new |
+| **Query Logs** | No change | Historical logs preserved for analytics |
+
+**Why This Works:**
+- Embeddings change (e.g., added email addresses to embedding text) → Need full re-embed
+- Metadata might update (e.g., better topic classification) → UPSERT handles it
+- Query logs are immutable history → Never touched
+
+---
+
+### 7.7 Topic Classification Implementation
+
+**10 Predefined Topics (enricher.py:28-39):**
+```python
+TOPIC_KEYWORDS = {
+    'meeting': ['meeting', 'schedule', 'calendar', 'appointment'],
+    'budget': ['budget', 'cost', 'expense', 'financial'],
+    'project_update': ['update', 'progress', 'status', 'milestone'],
+    'deadline': ['deadline', 'due', 'urgent', 'asap'],
+    'logistics': ['logistics', 'shipment', 'delivery', 'warehouse'],
+    'technical': ['technical', 'system', 'server', 'code'],
+    'hr': ['hr', 'hiring', 'employee', 'vacation'],
+    'sales': ['sales', 'client', 'customer', 'revenue'],
+    'support': ['support', 'help', 'issue', 'problem'],
+    'general': []  # Fallback
+}
+```
+
+**Classification Logic:**
+```python
+def _classify_topics(self, email: Email) -> List[str]:
+    text = f"{email.subject} {email.body}".lower()
+    matched_topics = []
+    
+    for topic, keywords in TOPIC_KEYWORDS.items():
+        if any(keyword in text for keyword in keywords):
+            matched_topics.append(topic)
+    
+    return matched_topics if matched_topics else ['general']
+```
+
+**Why Rule-Based (Not ML):**
+- 60-minute time constraint
+- 10 topics with clear keywords
+- 100% interpretable
+- No training data required
+- Fast (microseconds per email)
+
+**Future Enhancement:** Replace with zero-shot classification model (BART-MNLI) for automatic discovery of topics.
+
+---
+
+### 7.8 Metadata in Action: Example Query Flow
+
+**User Query:** "What emails did xander.gutierrez@corp.org send about logistics?"
+
+**Step-by-Step:**
+
+1. **Embedding Generation:**
+   - Query embedded: `"What emails did xander.gutierrez@corp.org send about logistics?"`
+   - 384-dim vector generated
+
+2. **Semantic Search:**
+   - Qdrant searches for similar embedding text
+   - Email embedding text includes `"Email from Xander Gutierrez (xander.gutierrez@corp.org)... Topics: logistics"`
+   - High cosine similarity → Retrieved ✅
+
+3. **Metadata in Payload:**
+   - Qdrant returns: `{"sender_email": "xander.gutierrez@corp.org", "topics": ["logistics"], ...}`
+   - Used for UI display and context
+
+4. **Generation Context:**
+   - LLM receives structured metadata:
+     ```
+     Email 1:
+     From: Xander Gutierrez (xander.gutierrez@corp.org)
+     Topics: logistics, deadline
+     Content: Following up on warehouse inventory...
+     ```
+
+5. **LLM Answer:**
+   - "Xander Gutierrez (xander.gutierrez@corp.org) sent 2 emails about logistics:
+     1. 'Warehouse Inventory Update' - discussing finalization by Friday
+     2. 'Shipment Tracking Update' - regarding delayed delivery from supplier"
+
+**Without Metadata in Embeddings:**
+- Query would only match "logistics" keyword in body text
+- Might miss emails where "logistics" is implied but not explicitly stated
+- Wouldn't weight sender name/email in semantic similarity
+- Would require post-filtering logic
+
+---
+
+### 7.9 Summary: Metadata Flow
+
+```
+Raw Email Text
+      ↓
+[EmailEnricher]
+      ↓
+Extracted Metadata (14 fields)
+      ↓
+      ├─→ [Embedding Text] → [Embedder] → [Qdrant Vector]
+      ├─→ [Qdrant Payload] → Display + Context
+      └─→ [PostgreSQL] → Analytics + Audit
+```
+
+**Key Principle:** **Extract Once, Use Everywhere**
+- Single source of truth: `EmailEnricher`
+- Multiple representations for different purposes
+- No redundant extraction logic
+- Easy to add new metadata fields (update enricher once)
+
+---
+
 ## Conclusion
 
 This RAG system prioritizes:
@@ -697,7 +1073,7 @@ This RAG system prioritizes:
 - ✅ **Performance**: Fast enough for real-time queries
 - ✅ **Flexibility**: Easy to swap components (embedding models, LLMs, vector DBs)
 - ✅ **Clarity**: Well-documented decisions with clear trade-offs
-- ✅ **Completeness**: End-to-end working system with production-ready architecture
+- ✅ **Completeness**: End-to-end working system with working architecture
 - ✅ **Extensibility**: Clear paths to hybrid search, better models, and advanced features
 
-Every decision balances the assessment time constraint with production-quality architecture. The system is built to be easily extended with hybrid retrieval, heavier embedding models, and additional features as requirements grow.
+Every decision balances the assessment time constraint. The system is built to be easily extended with hybrid retrieval, heavier embedding models, and additional features as requirements grow.
