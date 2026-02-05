@@ -1,6 +1,6 @@
 # Email RAG System
 
-A production-grade Retrieval-Augmented Generation (RAG) system for querying email datasets.
+A Retrieval-Augmented Generation (RAG) system for querying email datasets.
 
 ## Features
 
